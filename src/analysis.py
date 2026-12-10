@@ -30,12 +30,13 @@ def seed_summary(df, by, metrics=METRICS):
 
 
 def fmt_mean_std(agg, digits=3):
-    """Turn a (mean, std) MultiIndex table into 'mean ± std' strings."""
+    """Turn a (mean, std) MultiIndex table into 'mean ± std' strings (significant digits,
+    so small widths/errors such as 1.2e-3 are not rounded to 0.001 ± 0.000)."""
     out = pd.DataFrame(index=agg.index)
     for m in agg.columns.levels[0]:
         if (m, "mean") in agg.columns:
             mu, sd = agg[(m, "mean")], agg[(m, "std")].fillna(0)
-            out[m] = [f"{a:.{digits}f} ± {b:.{digits}f}" if np.isfinite(a) else "inf"
+            out[m] = [f"{a:.{digits}g} ± {b:.2g}" if np.isfinite(a) else "inf"
                       for a, b in zip(mu, sd)]
     return out
 

@@ -195,11 +195,13 @@ def main():
 def run_ablations(seed, rep, rng, u_pool, P_pool, V_pool, cal, te, shift_names, P, U_shift, alpha):
     """Ablations on cp_ens_std: calibration size, ensemble size, sigma floor."""
     out = []
-    nu_sets = [n for n in shift_names if n.startswith("shift_nu_")]
+    # concept shift (nu) and covariate shift (gamma): the sigma floor / ensemble size may trade
+    # in-distribution width against robustness to rough inputs
+    abl_sets = [n for n in shift_names if n.startswith(("shift_nu_", "shift_gamma_"))]
 
     def targets(V_pool_, make_shift_views):
         t = [("id", u_pool[te], {k: (v[0][te], v[1][te]) for k, v in V_pool_.items()})]
-        t += [(n, U_shift[n], make_shift_views(n)) for n in nu_sets]
+        t += [(n, U_shift[n], make_shift_views(n)) for n in abl_sets]
         return t
 
     def shift_views(n, **kw):
