@@ -71,7 +71,8 @@ jupyter notebook notebooks/  # open 01, 02, 03 in order
 
 ## Reproducing the full results (GPU)
 
-1. Open `notebooks/00_colab_gpu.ipynb` in Google Colab, select a T4 GPU runtime, set the repository URL in the first cell, and run all cells.
+1. Open `notebooks/00_colab_gpu.ipynb` in Google Colab, select a T4 GPU runtime, and run all cells.
+   (The repository URL is already set in the second cell; change it only if you use a fork.)
    This generates the `full` data and trains 3 seeds × (5 ensemble members + 1 MC-dropout model) = 18 FNOs.
    It then saves all predictions.
 2. Download `preds_full.zip`, unzip it in the repository root, and run:
@@ -81,7 +82,10 @@ jupyter notebook notebooks/  # open 01, 02, 03 in order
 3. Open the notebooks. `02` and `03` already use `SIZE = "full"`; in `01`, change `SIZE` in the first cell from `"small"` to `"full"` if you want the full-size checks.
 
 Only training needs a GPU. Predictions are saved to disk, so evaluation and new ablations run on a CPU.
-The scripts skip checkpoints that already exist, so if Colab disconnects you can rerun the notebook to resume.
+The scripts skip checkpoints that already exist. Colab erases its local disk when a session ends, so to be able to
+resume after a disconnect, uncomment the two Google Drive lines in the third cell before training: checkpoints are
+then saved to Drive, and rerunning the notebook continues where it stopped. Without them, a disconnect means
+training starts again from the beginning.
 
 To skip retraining entirely, the raw results used in the report are already in `results/full/`.
 
