@@ -14,9 +14,9 @@ N_FINE = 512        # resolution of the numerical solver (downsampled to N_GRID)
 
 # ---------- Shift levels (first value = in-distribution) ----------
 SHIFTS = {
-    "nu":    [0.02, 0.015, 0.01, 0.007, 0.005, 0.003],        # concept shift (operator changes)
+    "nu":    [0.02, 0.0198, 0.0195, 0.019, 0.018, 0.015, 0.01, 0.005, 0.003],       # concept shift (operator changes)
     "gamma": [2.0, 1.95, 1.9, 1.8, 1.65, 1.5, 1.3],          # covariate shift (input dist. changes)
-    "T":     [1.0, 1.15, 1.3, 1.5, 2.0],                  # concept shift (operator changes)
+    "T":     [1.0, 1.005, 1.01, 1.02, 1.05, 1.15, 1.5, 2.0],                 # concept shift (operator changes)
 }
 
 # ---------- Dataset sizes ----------
