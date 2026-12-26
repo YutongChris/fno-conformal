@@ -27,67 +27,99 @@ The full write-up, with derivations, proofs and failure analysis, is in the proj
 
 ## Repository layout
 
+An **experiment** is a (PDE, FNO size) pair, chosen on the command line with
+`--pde {burgers, kdv}` and `--model {small, base, large}` (default: `burgers`, `base`).
+The original report is `burgers` / `base`.
+
 ```
 src/
-  config.py        All experiment settings: shift grids, dataset sizes, FNO and training
-                   hyperparameters, alpha, number of repetitions
-  solver.py        Gaussian random field sampling, Burgers solver (pseudo-spectral + ETDRK4),
-                   closed-form likelihood ratio between random fields
+  config.py        All settings: PDEs and their shift grids, FNO sizes, dataset sizes,
+                   training hyperparameters, alpha, number of repetitions
+  experiment.py    Experiment = PDE x FNO size: settings and every path
+  solver.py        Gaussian random fields, pseudo-spectral ETDRK4 solver for Burgers and KdV,
+                   closed-form likelihood ratio and Proposition 1 (weight second moment)
   fno.py           1D FNO with optional dropout (for MC dropout)
   conformal.py     Split, pointwise and weighted conformal prediction, band metrics,
                    classifier-based density ratio (NumPy only)
-  analysis.py      Summaries (average within each seed, then mean ± std across seeds) and plots
+  analysis.py      Summaries (average within each seed, then mean ± std across seeds), plots,
+                   tolerance to concept shift
 scripts/
-  make_data.py     Generate training, calibration, test, shifted-test and classifier datasets
+  make_data.py     Datasets for one PDE (shared by all FNO sizes)
   train.py         Train one FNO (one ensemble member or the MC-dropout model)
   predict.py       Run every trained model on every dataset and save the predictions
   run_eval.py      Evaluate all uncertainty methods and ablations (CPU only)
+  diagnostics.py   Per-mechanism diagnostics for every seed (spread-error correlation, error
+                   location, weighted-conformal ESS vs Proposition 1)
+  summarize.py     One row per experiment: accuracy, band width, tolerated concept shift, ...
+  migrate_layout.sh  One-time move from the original single-experiment folders
 tests/
-  test_conformal.py  Checks the conformal code on synthetic problems with known answers
-  fake_preds.py      Generates fake predictions for debugging the evaluation step
+  test_solver.py     KdV soliton, KdV L2 conservation, step/grid convergence
+  test_conformal.py  Conformal code on synthetic problems with known answers
+  fake_preds.py      Fake predictions for debugging the evaluation step
 notebooks/
-  00_colab_gpu.ipynb        Run the full experiment on a Colab GPU
-  01_sanity_checks.ipynb    Solver, data and model checks
-  02_main_results.ipynb     Main tables and figures
-  03_failure_analysis.ipynb Failure cases under concept shift and weighted conformal
-results/full/
-  metrics.csv      Raw results: one row per seed, split, dataset and method
-  ablations.csv    Raw ablation results
-  table1_id.csv    In-distribution summary table
-  table2_shift.csv Under-shift summary table
-  figs/            Figures used in the report
-run_all.sh         Run the whole pipeline end to end
+  00_colab_gpu.ipynb          Train the chosen experiments on a Colab GPU (resumable via Drive)
+  01_sanity_checks.ipynb      Solver, data and model checks
+  02_main_results.ipynb       Tables and figures for one experiment
+  03_failure_analysis.ipynb   Failure analysis for one experiment, all seeds
+  04_cross_experiment.ipynb   Comparison across PDEs and FNO sizes
+data/<pde>/<size>/                      datasets (not in git)
+checkpoints/<pde>/<model>/<size>/seed*/ trained models (not in git)
+preds/<pde>/<model>/<size>/seed*/       saved predictions (not in git)
+results/<pde>/<model>/<size>/           metrics.csv, ablations.csv, diagnostics.csv, tables, figs/
+results/<pde>/ess_<size>.csv            weighted-conformal ESS (model independent)
+results/summary_<size>.csv, figs_<size>/  cross-experiment summary
+run_all.sh         Run the whole pipeline for one experiment
 ```
 
 ## Quick start (local CPU, a few minutes)
 
 ```bash
 pip install -r requirements.txt
-bash run_all.sh small        # tests -> data -> training (20 epochs) -> predictions -> evaluation
-jupyter notebook notebooks/  # open 01, 02, 03 in order
+bash run_all.sh small                  # Burgers, base FNO: tests -> data -> 20-epoch training -> evaluation
+bash run_all.sh small kdv small        # any (size, pde, model)
+jupyter notebook notebooks/            # 01-03 for one experiment (set PDE, MODEL, SIZE in the first cell), 04 across experiments
 ```
 
-`small` only checks that the pipeline runs end to end. Its numbers are **not** the reported results.
+`small` only checks that the pipeline runs end to end. Its numbers are **not** results.
 
-## Reproducing the full results (GPU)
+## Upgrading from the original layout
 
-1. Open `notebooks/00_colab_gpu.ipynb` in Google Colab, select a T4 GPU runtime, and run all cells.
-   (The repository URL is already set in the second cell; change it only if you use a fork.)
-   This generates the `full` data and trains 3 seeds × (5 ensemble members + 1 MC-dropout model) = 18 FNOs.
-   It then saves all predictions.
-2. Download `preds_full.zip`, unzip it in the repository root, and run:
+The first version stored one experiment in `data/full`, `checkpoints/full`, `preds/full`, `results/full`.
+Move them once (also on Google Drive if you kept checkpoints there):
+
+```bash
+bash scripts/migrate_layout.sh
+```
+
+The refactored code regenerates the Burgers datasets **bit-identically** (checked file by file),
+so the existing checkpoints, predictions and results remain valid and nothing needs retraining.
+To add the new fine concept-shift levels to the existing Burgers base experiment (CPU only, no training):
+
+```bash
+python scripts/make_data.py --pde burgers --size full          # rewrites identical files + 5 new ones
+for s in 0 1 2; do python scripts/predict.py --pde burgers --model base --size full --seed $s; done
+python scripts/run_eval.py    --pde burgers --model base --size full --ablations
+python scripts/diagnostics.py --pde burgers --model base --size full
+```
+
+## Reproducing the results (GPU)
+
+1. Open `notebooks/00_colab_gpu.ipynb` in Colab with a T4 GPU, choose the experiments in the
+   `EXPERIMENTS` cell, and run all cells. Data, checkpoints and predictions are written to Google
+   Drive, so after a disconnect you simply rerun the notebook and it continues where it stopped.
+2. Copy `data/`, `preds/` and the `checkpoints/**/*.json` training logs from Drive into the local
+   repository and run, for each experiment:
    ```bash
-   python scripts/run_eval.py --size full --ablations
+   python scripts/run_eval.py    --pde kdv --model large --size full --ablations
+   python scripts/diagnostics.py --pde kdv --model large --size full
    ```
-3. Open the notebooks. `02` and `03` already use `SIZE = "full"`; in `01`, change `SIZE` in the first cell from `"small"` to `"full"` if you want the full-size checks.
+   then once:
+   ```bash
+   python scripts/summarize.py --size full
+   ```
+3. Open the notebooks (`SIZE = "full"` is the default).
 
-Only training needs a GPU. Predictions are saved to disk, so evaluation and new ablations run on a CPU.
-The scripts skip checkpoints that already exist. Colab erases its local disk when a session ends, so to be able to
-resume after a disconnect, uncomment the two Google Drive lines in the third cell before training: checkpoints are
-then saved to Drive, and rerunning the notebook continues where it stopped. Without them, a disconnect means
-training starts again from the beginning.
-
-To skip retraining entirely, the raw results used in the report are already in `results/full/`.
+Only training and prediction need a GPU; evaluation, diagnostics and summaries run on a CPU.
 
 ## Experimental design
 
@@ -99,6 +131,7 @@ To skip retraining entirely, the raw results used in the report are already in `
   This way γ changes only roughness, not amplitude.
 
 **Shifts.** Each shift changes one parameter and keeps the others at their training values.
+(The extension adds finer concept-shift levels below 1%; see *Extension experiments*.)
 
 | Shift | Values | What changes | Type | Weighted conformal applicable? |
 |---|---|---|---|---|
@@ -142,10 +175,47 @@ is inside the band only if the band contains the whole field.
 - Number of ensemble members.
 - A floor on the ensemble spread, σ ← max(σ, c · median σ).
 
+## Extension experiments (workshop version)
+
+The course report studies one PDE, one FNO size, and runs the per-mechanism diagnostics on one
+seed. The extension adds:
+
+| | Purpose |
+|---|---|
+| **Second PDE: KdV**, u_t + u u_x + δ u_xxx = 0, δ₀ = 10⁻⁴, T₀ = 0.2 | Dispersive and conservative instead of dissipative. The concept shift changes δ (not an FNO input); the γ shifts are the same as for Burgers and the T shifts are the same *relative* steps (T₀ × 1.001, ..., T₀ × 2). δ is shifted upward by the same relative steps as ν (+1%, +2.5%, ... , ×3) so that tolerances are comparable. |
+| **Three FNO sizes**: small (8 modes, width 32), base (16, 64), large (32, 96) | Tests the report's claim that a more accurate surrogate has tighter bands and therefore tolerates *less* concept shift (`summarize.py`, notebook 04). MC dropout is trained for the base size only. |
+| **Fine concept-shift levels below 1%**: ν × (1 − {0.1, 0.25, 0.5}%), δ × (1 + {0.1, 0.25, 0.5}%), T ∈ {1.001, 1.0025} | In the report the main method had already lost coverage at the first level (0.008 at 1% in ν, 0.019 at 0.5% in T), so its breaking point was only bracketed, not measured. Comparing FNO sizes needs it resolved. These levels are generated from a separate random stream, so all original files stay bit-identical. |
+| **Diagnostics for every seed** (`diagnostics.py`) | Spread–error rank correlation, error location relative to the steepest gradient, and q, reported as mean ± std over seeds instead of seed 0 only. |
+| **Proposition 1 as a prediction** (`results/<pde>/ess_<size>.csv`) | Measured ESS of the exact weights next to n / E[w²]. |
+
+**Why T₀ = 0.2 for KdV.** At T = 1 many solitons form and collide, and the map a ↦ u has almost no
+learnable structure: the best per-Fourier-mode linear map has relative error 0.99 (Burgers at T = 1:
+0.40, where the FNO then reaches 7 × 10⁻⁴), and a 20-epoch pilot FNO reached 0.92. The linear-fit
+error of KdV is 0.30 at T = 0.1, 0.61 at T = 0.25 and 0.86 at T = 0.5; T₀ = 0.2 (error 0.52) puts it near the
+Burgers value. **Before training all KdV models, train one base member and check its ID error**
+(`00_colab_gpu.ipynb`, pilot cell).
+
+**Why the KdV initial conditions have 32 modes.** With all 127 modes, the fastest dispersive modes
+rotate tens of times per time step and ETDRK4 loses its order (first-order convergence under step
+halving, while an exact soliton is reproduced to 10⁻⁹). With 32 modes the solver converges at fourth
+order and its error is below 10⁻⁵ for every shift (`tests/test_solver.py`). This also gives a
+falsifiable prediction from Proposition 1 (computed by `solver.weight_second_moment`):
+
+| γ | Burgers (127 IC modes) | KdV (32 IC modes) |
+|---|---|---|
+| 1.95 | E[w²] ≈ 10^12.6 ≫ n | **E[w²] ≈ 11.6, predicted ESS ≈ 500/11.6 ≈ 43** |
+| 1.9 | infinite (first r_k² ≥ 2 at k = 46) | finite but ≈ 10^7.9 ≫ n |
+| 1.8, 1.65, 1.5, 1.3 | infinite (k = 9, 4, 3, 3) | infinite (k = 9, 4, 3, 3) |
+
+So weighted conformal with exact weights should work for KdV at γ = 1.95 and nowhere else.
+
+**GPU budget** (T4): about 5 h for the five new experiments (Burgers small and large, KdV small,
+base and large), spread over several Colab sessions; KdV data generation takes about 10 min on CPU.
+
 ## Configuration
 
 All settings are in `src/config.py`. After changing anything that affects data generation, delete
-`data/<size>/` so the data are regenerated.
+`data/<pde>/<size>/` so the data are regenerated.
 
 ## Requirements
 

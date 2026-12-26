@@ -2,17 +2,16 @@
 import numpy as np
 import pandas as pd
 
-from src import config as cfg
 
 METRICS = ["func_cov", "point_cov", "width", "interval_score", "rel_l2", "frac_inf"]
 
 
-def add_id_to_curves(df):
+def add_id_to_curves(df, exp):
     """Duplicate the in-distribution rows into every shift type, so each coverage-vs-shift
     curve starts at the training setting."""
     id_rows = df[df.dataset == "id"]
     parts = [df[df.dataset != "id"]]
-    for st, values in cfg.SHIFTS.items():
+    for st, values in exp.shifts.items():
         r = id_rows.copy()
         r["shift_type"] = st
         r["shift_value"] = values[0]
@@ -41,7 +40,7 @@ def fmt_mean_std(agg, digits=3):
     return out
 
 
-def plot_vs_shift(ax, df, shift_type, metric, methods, labels=None):
+def plot_vs_shift(ax, df, exp, shift_type, metric, methods, labels=None):
     """One line per method, error band = ±1 std across seeds."""
     sub = df[df.shift_type == shift_type]
     agg = seed_summary(sub, ["method", "shift_value"], [metric])
@@ -52,8 +51,28 @@ def plot_vs_shift(ax, df, shift_type, metric, methods, labels=None):
         x, mu, sd = a.index.values, a[(metric, "mean")].values, a[(metric, "std")].fillna(0).values
         ax.plot(x, mu, marker="o", ms=3, label=(labels or {}).get(m, m))
         ax.fill_between(x, mu - sd, mu + sd, alpha=0.2)
-    xlabel = {"nu": r"viscosity $\nu$", "gamma": r"IC smoothness $\gamma$", "T": "final time $T$"}[shift_type]
-    ax.set_xlabel(xlabel)
-    ax.axvline(cfg.SHIFTS[shift_type][0], color="gray", ls=":", lw=1)
+    ax.set_xlabel(exp.shift_label(shift_type))
+    ax.axvline(exp.shifts[shift_type][0], color="gray", ls=":", lw=1)
     if shift_type in ("nu", "gamma"):
         ax.invert_xaxis()  # left = training setting, right = stronger shift
+
+
+def tolerance(df, exp, shift_type, method="cp_ens_std", level=0.5):
+    """Relative change of the shifted parameter at which function-level coverage first falls
+    below `level` (linear interpolation of the seed-mean curve), per seed.
+    Returns a Series indexed by seed; NaN if coverage never falls below `level`."""
+    sub = df[(df.method == method) & ((df.shift_type == shift_type) | (df.dataset == "id"))]
+    x0 = exp.shifts[shift_type][0]
+    out = {}
+    for seed, g in sub.groupby("seed"):
+        cov = g.groupby(g.shift_value.fillna(x0)).func_cov.mean()
+        rel = np.abs(cov.index.values / x0 - 1)
+        order = np.argsort(rel)
+        rel, c = rel[order], cov.values[order]
+        below = np.nonzero(c < level)[0]
+        if len(below) == 0 or below[0] == 0:
+            out[seed] = np.nan
+            continue
+        i = below[0]
+        out[seed] = float(np.interp(level, [c[i], c[i - 1]], [rel[i], rel[i - 1]]))
+    return pd.Series(out, name=f"tol_{shift_type}")

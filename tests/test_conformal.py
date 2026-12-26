@@ -94,7 +94,7 @@ def test_grf_density_ratio():
     rng = np.random.default_rng(4)
     from src.solver import sigma_for_gamma
     g0, g1, K = 2.0, 1.7, 8
-    sig1 = sigma_for_gamma(g1, cfg)
+    sig1 = sigma_for_gamma(g1, 2.0, cfg.SIGMA, cfg.TAU, n_modes=127)
     a_src = sample_grf(20000, 64, K, g0, cfg.SIGMA, cfg.TAU, rng)
     a_tgt = sample_grf(20000, 64, K, g1, sig1, cfg.TAU, rng)
     lw_src = grf_log_density_ratio(a_src, g0, g1, cfg.SIGMA, sig1, cfg.TAU, n_modes=K)

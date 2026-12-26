@@ -1,14 +1,14 @@
 """Evaluate all UQ methods from saved predictions. CPU only, no torch.
 
 Usage:
-    python scripts/run_eval.py --size small                # main results
-    python scripts/run_eval.py --size small --ablations    # also run ablations
+    python scripts/run_eval.py --pde burgers --model base --size small              # main results
+    python scripts/run_eval.py --pde kdv --model large --size full --ablations       # + ablations
 
 For each trained seed and each of N_REPS random calibration/test splits:
   * calibration set = n_cal points drawn from the in-distribution pool (cal + test files)
   * ID test set     = the remaining pool points
   * shifted sets    = the full shift_<type>_<value> files
-Writes results/<size>/metrics.csv (and ablations.csv), one row per
+Writes results/<pde>/<model>/<size>/metrics.csv (and ablations.csv), one row per
 (seed, rep, dataset, method).
 
 Methods (pred +/- halfwidth):
@@ -39,14 +39,10 @@ from src import config as cfg
 from src.conformal import (band_metrics, conformal_quantile, effective_sample_size,
                            fit_density_ratio, function_scores, gaussian_halfwidth,
                            pointwise_quantiles, weighted_quantiles)
-from src.solver import grf_log_density_ratio, sigma_for_gamma
+from src.experiment import Experiment, add_args, parse_name, shift_name
+from src.solver import grf_log_density_ratio, ic_sigma
 
 WCP_TRUNC = [4, 16]  # mode truncations for the oracle-weight ablation
-
-
-def parse_name(name):
-    m = re.match(r"shift_(\w+?)_([\d.]+)$", name)
-    return (m.group(1), float(m.group(2))) if m else ("id", None)
 
 
 def make_views(P, n_members=None, eps=cfg.EPS_FLOOR):
@@ -55,12 +51,14 @@ def make_views(P, n_members=None, eps=cfg.EPS_FLOOR):
     mean = ens.mean(0)
     std = np.maximum(ens.std(0, ddof=1), eps)
     ones = np.ones_like(mean)
-    return {
+    views = {
         "single": (ens[0], ones),
         "ens_const": (mean, ones),
         "ens_std": (mean, std),
-        "mcd": (P["mcd_mean"], np.maximum(P["mcd_std"], eps)),
     }
+    if "mcd_mean" in P:
+        views["mcd"] = (P["mcd_mean"], np.maximum(P["mcd_std"], eps))
+    return views
 
 
 # (method name, kind, view)
@@ -103,22 +101,19 @@ def run_weighted(u_pool, v_pool, cal, u_t, v_t, logw_pool, logw_t, alpha):
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--size", default="small", choices=list(cfg.SIZES))
+    p = add_args(argparse.ArgumentParser())
     p.add_argument("--reps", type=int, default=cfg.N_REPS)
     p.add_argument("--alpha", type=float, default=cfg.ALPHA)
     p.add_argument("--ablations", action="store_true")
-    p.add_argument("--data", default="data")
-    p.add_argument("--preds", default="preds")
-    p.add_argument("--out", default="results")
     args = p.parse_args()
+    exp = Experiment(args.pde, args.model, args.size)
 
     alpha = args.alpha
-    data_dir = os.path.join(args.data, args.size)
-    pred_root = os.path.join(args.preds, args.size)
-    out_dir = os.path.join(args.out, args.size)
+    data_dir = exp.data_dir
+    pred_root = exp.pred_root
+    out_dir = exp.results_dir
     os.makedirs(out_dir, exist_ok=True)
-    n_cal = cfg.SIZES[args.size]["cal"]
+    n_cal = exp.sizes["cal"]
 
     seeds = sorted(int(d[4:]) for d in os.listdir(pred_root) if d.startswith("seed"))
     names = sorted(os.path.basename(f)[:-4] for f in glob.glob(os.path.join(pred_root, f"seed{seeds[0]}", "*.npz")))
@@ -126,7 +121,7 @@ def main():
     D = {n: np.load(os.path.join(data_dir, n + ".npz")) for n in ["cal", "test"] + shift_names}
     a_pool = np.concatenate([D["cal"]["a"], D["test"]["a"]]).astype(np.float64)
     u_pool = np.concatenate([D["cal"]["u"], D["test"]["u"]]).astype(np.float64)
-    print(f"seeds={seeds}  pool={len(u_pool)}  n_cal={n_cal}  shifted sets={len(shift_names)}  reps={args.reps}")
+    print(f"{exp}: seeds={seeds}  pool={len(u_pool)}  n_cal={n_cal}  shifted sets={len(shift_names)}  reps={args.reps}")
 
     # ---- likelihood ratios for gamma shift (independent of the trained model) ----
     t0 = time.time()
@@ -139,9 +134,11 @@ def main():
         a_t = D[n]["a"].astype(np.float64)
         for K in [None] + WCP_TRUNC:
             key = "wcp_oracle" if K is None else f"wcp_oracle_K{K}"
-            logw[(key, n)] = tuple(grf_log_density_ratio(a, cfg.GAMMA0, v, cfg.SIGMA, sigma_for_gamma(v, cfg), cfg.TAU, n_modes=K)
-                                   for a in (a_pool, a_t))
-        clf_tgt = np.load(os.path.join(data_dir, f"clf_gamma_{v}.npz"))["a"].astype(np.float64)
+            logw[(key, n)] = tuple(
+                grf_log_density_ratio(a, exp.gamma0, v, ic_sigma(exp, exp.gamma0), ic_sigma(exp, v),
+                                      exp.tau, n_modes=exp.ic_modes if K is None else min(K, exp.ic_modes))
+                for a in (a_pool, a_t))
+        clf_tgt = np.load(os.path.join(data_dir, shift_name("gamma", v).replace("shift_", "clf_") + ".npz"))["a"].astype(np.float64)
         f = fit_density_ratio(clf_id, clf_tgt)
         logw[("wcp_clf", n)] = (f(a_pool), f(a_t))
     print(f"density ratios ready [{time.time() - t0:.1f}s]")
@@ -150,7 +147,7 @@ def main():
     for seed in seeds:
         P = {n: dict(np.load(os.path.join(pred_root, f"seed{seed}", n + ".npz"))) for n in ["cal", "test"] + shift_names}
         P_pool = {k: np.concatenate([P["cal"][k], P["test"][k]], axis=-2).astype(np.float64)
-                  for k in ["ens", "mcd_mean", "mcd_std"]}
+                  for k in P["cal"]}
         V_pool = make_views(P_pool)
         V_shift = {n: make_views({k: v.astype(np.float64) for k, v in P[n].items()}) for n in shift_names}
         U_shift = {n: D[n]["u"].astype(np.float64) for n in shift_names}
@@ -165,6 +162,8 @@ def main():
                 st, sv = parse_name(dname)
                 base = dict(seed=seed, rep=rep, dataset=dname, shift_type=st, shift_value=sv)
                 for mname, kind, view in BASE_METHODS:
+                    if view not in V_pool:
+                        continue
                     m = run_band(kind, u_pool, V_pool[view], cal, u_t, V_t[view], alpha)
                     rows.append({**base, "method": mname, **m})
                 if st == "gamma":
@@ -175,11 +174,13 @@ def main():
 
             # ---------------- ablations (fewer reps are enough) ----------------
             if args.ablations and rep < max(20, args.reps // 5):
-                abl += run_ablations(seed, rep, rng, u_pool, P_pool, V_pool, cal, te,
+                abl += run_ablations(exp, seed, rep, rng, u_pool, P_pool, V_pool, cal, te,
                                      shift_names, P, U_shift, alpha)
         print(f"seed {seed} done [{time.time() - t0:.1f}s]", flush=True)
 
     df = pd.DataFrame(rows)
+    df.insert(0, "model", exp.model)
+    df.insert(0, "pde", exp.pde)
     df.to_csv(os.path.join(out_dir, "metrics.csv"), index=False)
     print(f"wrote {len(df)} rows -> {out_dir}/metrics.csv")
     if abl:
@@ -192,12 +193,12 @@ def main():
     print(f"\nIn-distribution summary (target function-level coverage {1 - alpha}):\n{summ}")
 
 
-def run_ablations(seed, rep, rng, u_pool, P_pool, V_pool, cal, te, shift_names, P, U_shift, alpha):
+def run_ablations(exp, seed, rep, rng, u_pool, P_pool, V_pool, cal, te, shift_names, P, U_shift, alpha):
     """Ablations on cp_ens_std: calibration size, ensemble size, sigma floor."""
     out = []
     # concept shift (nu) and covariate shift (gamma): the sigma floor / ensemble size may trade
     # in-distribution width against robustness to rough inputs
-    abl_sets = [n for n in shift_names if n.startswith(("shift_nu_", "shift_gamma_"))]
+    abl_sets = [n for n in shift_names if n.startswith((f"shift_{exp.param}_", "shift_gamma_"))]
 
     def targets(V_pool_, make_shift_views):
         t = [("id", u_pool[te], {k: (v[0][te], v[1][te]) for k, v in V_pool_.items()})]
