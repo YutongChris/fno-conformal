@@ -20,8 +20,13 @@ Columns (mean and std across training seeds):
     rho_pw_id, rho_pw_param_max, rho_pw_T_max, rho_pw_gamma_max   pointwise Spearman correlation
                                       of spread and error (from diagnostics.csv)
 
+    tol_pred_<param>, tol_pred_T      model-free prediction of the tolerance: the relative shift at
+                                      which the TRUE solution moves by id_rel_l2 (from
+                                      results/<pde>/sensitivity.csv, written by sensitivity.py)
+    tol_ratio_<param>, tol_ratio_T    measured / predicted
+
 The tested claim (report, Conclusion): the more accurate the surrogate, the tighter its bands and
-the smaller the concept shift it tolerates, i.e. tol should scale with id_width.
+the smaller the concept shift it tolerates. Quantitatively: tolerance ~ E^{-1}(eps_ID).
 """
 import argparse
 import os
@@ -37,6 +42,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src import config as cfg
 from src.analysis import tolerance
 from src.experiment import Experiment, shift_name
+from scripts.sensitivity import predicted_tolerance
 
 MAIN = "cp_ens_std"
 
@@ -74,6 +80,13 @@ def summarize_one(exp):
             key = "param" if st == exp.param else st
             strongest = shift_name(st, exp.shifts[st][-1])
             cols[f"rho_pw_{key}_max"] = d[d.dataset == strongest].set_index("seed").rho_pointwise
+    spath = os.path.join("results", exp.pde, "sensitivity.csv")
+    if os.path.exists(spath):
+        sens = pd.read_csv(spath)
+        for st in exp.concept_shifts:
+            key = "param" if st == exp.param else st
+            cols[f"tol_pred_{key}"] = cols["id_rel_l2"].apply(lambda e: predicted_tolerance(sens, st, e))
+            cols[f"tol_ratio_{key}"] = cols[f"tol_{key}"] / cols[f"tol_pred_{key}"]
     per = pd.DataFrame(cols)
     row = {"pde": exp.pde, "model": exp.model, "param": exp.param, "n_seeds": len(per),
            "modes": exp.fno["modes"], "width_ch": exp.fno["width"]}
@@ -104,6 +117,18 @@ def main():
     show = ["pde", "model", "n_seeds", "id_rel_l2", "id_width", "id_cov", "tol_param", "tol_T",
             "amp_param", "amp_T", "cov_gamma_min_std", "cov_gamma_min_const", "wcp_inf_mild"]
     print(S[show].to_string(index=False, float_format=lambda v: f"{v:.3g}"))
+    if "tol_pred_param" in S:
+        print("\nModel-free prediction of the tolerance (true solution moves by eps_ID):")
+        print(S[["pde", "model", "tol_param", "tol_pred_param", "tol_ratio_param",
+                 "tol_T", "tol_pred_T", "tol_ratio_T"]].to_string(index=False, float_format=lambda v: f"{v:.3g}"))
+        meas = np.r_[S.tol_param.values, S.tol_T.values]
+        pred = np.r_[S.tol_pred_param.values, S.tol_pred_T.values]
+        ok = np.isfinite(meas) & np.isfinite(pred) & (meas > 0) & (pred > 0)
+        if ok.sum() >= 3:
+            r = np.corrcoef(np.log(pred[ok]), np.log(meas[ok]))[0, 1]
+            ratio = meas[ok] / pred[ok]
+            print(f"log-log correlation {r:.3f}; measured/predicted geometric mean "
+                  f"{np.exp(np.log(ratio).mean()):.2f}, range {ratio.min():.2f}-{ratio.max():.2f}")
     print(f"\nwrote {out}")
 
     fig_dir = os.path.join("results", f"figs_{args.size}")
@@ -129,6 +154,26 @@ def main():
     plt.tight_layout()
     plt.savefig(os.path.join(fig_dir, "tolerance_vs_width.png"), dpi=150)
     plt.close()
+
+    # 1b) measured vs model-free predicted tolerance
+    if "tol_pred_param" in S:
+        fig, ax = plt.subplots(figsize=(5.5, 5))
+        for _, r in S.iterrows():
+            for key, mfc in [("param", None), ("T", "none")]:
+                ax.errorbar(r[f"tol_pred_{key}"], r[f"tol_{key}"], yerr=r[f"tol_{key}_std"],
+                            fmt=markers[r.model], color=colors[r.pde], mfc=mfc, ms=7, capsize=2,
+                            label=f"{r.pde}-{r.model}" if key == "param" else None)
+        lim = [min(S[["tol_param", "tol_T", "tol_pred_param", "tol_pred_T"]].min()) / 2,
+               max(S[["tol_param", "tol_T", "tol_pred_param", "tol_pred_T"]].max()) * 2]
+        ax.plot(lim, lim, "k--", lw=1)
+        ax.set_xscale("log"); ax.set_yscale("log"); ax.set_xlim(lim); ax.set_ylim(lim)
+        ax.set_xlabel(r"predicted: relative shift where $E(\Delta) = \epsilon_{ID}$ (no shifted data)")
+        ax.set_ylabel("measured: coverage of the main method falls below 0.5")
+        ax.set_title("filled: viscosity / dispersion, open: final time", fontsize=9)
+        ax.legend(fontsize=8)
+        plt.tight_layout()
+        plt.savefig(os.path.join(fig_dir, "tolerance_measured_vs_predicted.png"), dpi=150)
+        plt.close()
 
     # 2) coverage vs relative shift, all experiments on one axis per shift type
     fig, axes = plt.subplots(1, 3, figsize=(15, 4))

@@ -50,7 +50,9 @@ scripts/
   run_eval.py      Evaluate all uncertainty methods and ablations (CPU only)
   diagnostics.py   Per-mechanism diagnostics for every seed (spread-error correlation, error
                    location, weighted-conformal ESS vs Proposition 1)
-  summarize.py     One row per experiment: accuracy, band width, tolerated concept shift, ...
+  sensitivity.py   Model-free: how far the true solution moves per relative parameter change
+  summarize.py     One row per experiment: accuracy, band width, tolerated concept shift,
+                   and its model-free prediction
   migrate_layout.sh  One-time move from the original single-experiment folders
 tests/
   test_solver.py     KdV soliton, KdV L2 conservation, step/grid convergence
@@ -115,6 +117,8 @@ python scripts/diagnostics.py --pde burgers --model base --size full
    ```
    then once:
    ```bash
+   python scripts/sensitivity.py --pde burgers    # model-free, ~5 min each (results are in git)
+   python scripts/sensitivity.py --pde kdv
    python scripts/summarize.py --size full
    ```
 3. Open the notebooks (`SIZE = "full"` is the default).
@@ -187,6 +191,7 @@ seed. The extension adds:
 | **Fine concept-shift levels below 1%**: ν × (1 − {0.1, 0.25, 0.5}%), δ × (1 + {0.1, 0.25, 0.5}%), T ∈ {1.001, 1.0025} | In the report the main method had already lost coverage at the first level (0.008 at 1% in ν, 0.019 at 0.5% in T), so its breaking point was only bracketed, not measured. Comparing FNO sizes needs it resolved. These levels are generated from a separate random stream, so all original files stay bit-identical. |
 | **Diagnostics for every seed** (`diagnostics.py`) | Spread–error rank correlation, error location relative to the steepest gradient, and q, reported as mean ± std over seeds instead of seed 0 only. |
 | **Proposition 1 as a prediction** (`results/<pde>/ess_<size>.csv`) | Measured ESS of the exact weights next to n / E[w²]. |
+| **Predicting the breaking point** (`sensitivity.py`, `summarize.py`) | With the solver only, E(Δ) = relative change of the true solution for a relative parameter change Δ. Predicted tolerance: the Δ with E(Δ) = ε_ID. Compared with the measured tolerance in `results/figs_full/tolerance_measured_vs_predicted.png`. |
 
 **Why T₀ = 0.2 for KdV.** At T = 1 many solitons form and collide, and the map a ↦ u has almost no
 learnable structure: the best per-Fourier-mode linear map has relative error 0.99 (Burgers at T = 1:
